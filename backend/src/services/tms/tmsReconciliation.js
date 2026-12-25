@@ -49,7 +49,7 @@ function doesShipmentReflectAction(shipment, action, payload = {}) {
         normalizeStr(shipment.address?.line1) === normalizeStr(payload.line1)
       );
     case 'payment_mode':
-      return normalizeStr(shipment.payment_mode) === normalizeStr(payload.mode || 'prepaid');
+      return normalizeStr(shipment.payment_mode).includes(normalizeStr(payload.mode || 'prepaid'));
     case 'rto':
       return normalizeStr(shipment.status).includes('rto');
     case 'opt_out':

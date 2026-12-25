@@ -3,8 +3,13 @@ const cors = require('cors');
 const helmet = require('helmet');
 const env = require('./config/env');
 const logger = require('./utils/logger');
+const { createExpressRateLimiter } = require('./middleware/rateLimiter');
 const healthRoutes = require('./routes/healthRoutes');
 const syncRoutes = require('./routes/syncRoutes');
+const webhookRoutes = require('./routes/webhookRoutes');
+const chatRoutes = require('./routes/chatRoutes');
+const opsRoutes = require('./routes/opsRoutes');
+const evalRoutes = require('./routes/evalRoutes');
 
 function createApp() {
   const app = express();
@@ -17,6 +22,7 @@ function createApp() {
     })
   );
   app.use(express.json({ limit: '1mb' }));
+  app.use(createExpressRateLimiter({ maxRequests: 240, windowMs: 60000 }));
 
   app.get('/', (req, res) => {
     res.json({
@@ -27,6 +33,10 @@ function createApp() {
 
   app.use('/api/health', healthRoutes);
   app.use('/api/sync', syncRoutes);
+  app.use('/api/webhooks', webhookRoutes);
+  app.use('/api/chat', chatRoutes);
+  app.use('/api', opsRoutes);
+  app.use('/api/eval', evalRoutes);
 
   // 404 handler
   app.use((req, res) => {

@@ -1,47 +1,56 @@
 # Dellivery AI — Intelligent NDR Recovery & Delivery Rescue Agent
 
-Production-style modular monolith built with the MERN stack to detect failed Cash-on-Delivery (NDR) shipments from the Dellivery TMS, hold multilingual customer recovery conversations (`en`, `hi`, `hinglish`, `ta`), validate inputs & safety rules, execute idempotent TMS write-backs, and give Gurugram's ops desk full visibility with human takeover.
+Production-style modular monolith built with the MERN stack to detect failed Cash-on-Delivery (NDR) shipments from the Dellivery TMS, hold multilingual recovery conversations (`en`, `hi`, `hinglish`, `ta`), validate dates/pincodes/safety rules, execute idempotent TMS write-backs with state reconciliation, and provide an operations dashboard with human takeover and real-time Socket.IO updates.
 
-## Folder Structure
+## Architecture & Key Modules
 
-```text
-dellivery-ai/
-├── docs/
-│   ├── discovery.md       # Business problem, stakeholders, baseline metrics, risks
-│   ├── architecture.md    # Modular monolith diagram, uncertain-write recovery, invariants
-│   ├── api-design.md      # Verified TMS API + backend REST + eval contracts
-│   └── deployment.md      # Render + Vercel + MongoDB Atlas deployment guide
-├── server/                # Node.js + Express + Mongoose + Socket.IO backend
-│   ├── .env.example
-│   ├── src/
-│   │   ├── config/        # env & MongoDB connection
-│   │   ├── models/        # Shipment, Conversation, Message, ShipmentTimeline, TMSOperation, BrandConfig
-│   │   ├── services/
-│   │   │   ├── tms/       # Sliding-window rate limiter, retry client, idempotent write coordinator
-│   │   │   └── ingestion/ # NDR event deduplication & paginated sync
-│   │   ├── routes/        # health & sync routes (more added Day 2–4)
-│   │   ├── scripts/       # CLI utilities (syncNdr.js)
-│   │   └── utils/         # Redacting logger & PII masker
-│   └── tests/             # Jest + Supertest test suite
-└── client/                # React + Vite + Tailwind Ops Dashboard & Customer Chat (Day 3–4)
-```
+- **`backend/`** — Node.js, Express, Mongoose, Socket.IO
+  - `src/services/tms/` — Centralized TMS client, retry/backoff (`tmsRetry.js`), reconciliation (`tmsReconciliation.js`), idempotent write coordinator (`tmsOperations.js`), per-key sliding-window rate limiter (`middleware/rateLimiter.js`).
+  - `src/services/ai/` — `languageDetector.js`, `intentClassifier.js`, `outcomeExtractor.js`, `promptBuilder.js`, `llmProvider.js` (Gemini & OpenAI structured JSON), `responseValidator.js`.
+  - `src/services/agent/` — Stateful recovery orchestrator (`agentService.js`) & multilingual templates (`agentTemplates.js`).
+  - `src/services/jobs/` — Background polling fallback & single deduplicated reminder worker.
+  - `src/routes/` — `healthRoutes`, `syncRoutes`, `webhookRoutes`, `chatRoutes`, `opsRoutes`, `evalRoutes` (exact `/api/eval/*` contracts).
+  - `scripts/` — `importNdrDataset.js`, `importConversationDataset.js`, `validateDataset.js`, `runEvaluation.js`.
+  - `tests/` — Jest + Supertest suite (unit, contract, safety, agent, idempotency).
+- **`frontend/`** — React 18, Vite, Tailwind CSS, Axios, React Router, Socket.IO Client
+  - Operations Overview & real MongoDB Metrics
+  - Filterable NDR Shipments list
+  - Shipment Details (chat, TMS write-backs, full timeline, operator-authenticated Takeover/Resume/Reply)
+  - Brand Configuration (G2)
+  - WhatsApp-style Customer Chat (`/chat/:awb`)
 
-## Day 1 Quick Start
+## Documentation
+
+- [Discovery Document (M1)](file:///d:/aciojob/docs/discovery.md)
+- [Dataset Report](file:///d:/aciojob/docs/dataset-report.md)
+- [Architecture](file:///d:/aciojob/docs/architecture.md)
+- [API Design](file:///d:/aciojob/docs/api-design.md)
+- [Evaluation Report (300 Conversations)](file:///d:/aciojob/docs/evaluation-report.md)
+- [Implementation Summary](file:///d:/aciojob/docs/implementation-summary.md)
+- [Setup & Environment Guide](file:///d:/aciojob/docs/setup-and-environment.md)
+- [Deployment Guide](file:///d:/aciojob/docs/deployment-guide.md)
+- [Final Client Scorecard](file:///d:/aciojob/docs/client-final-scorecard.md)
+- [Project Completion Audit](file:///d:/aciojob/docs/project-completion-audit.md)
+
+## Quick Start
 
 ```bash
-cd server
-cp .env.example .env
-# Add MONGODB_URI and TMS_API_KEY
-npm install
-npm test
-npm run sync:ndr -- 1 50
-npm run dev
+cp backend/.env.example backend/.env   # Add MONGODB_URI, TMS_API_KEY, GEMINI_API_KEY (or OPENAI_API_KEY), OPERATOR_API_KEY
+cp frontend/.env.example frontend/.env
+
+npm --prefix backend install
+npm --prefix frontend install
+
+# Import pilot pack (once MONGODB_URI is set)
+node backend/scripts/importNdrDataset.js
+node backend/scripts/importConversationDataset.js
+
+# Test & evaluate
+npm --prefix backend test
+node backend/scripts/runEvaluation.js        # add --use-llm when LLM key is set
+npm --prefix frontend run build
+
+# Run locally
+npm --prefix backend run dev
+npm --prefix frontend run dev
 ```
-
-## Progress
-
-- [x] **Day 1:** Pilot pack discovery, live TMS schema verification, docs, modular monolith scaffold, 6 Mongoose models, rate-limited & idempotent TMS client, NDR ingestion service, Jest tests.
-- [ ] **Day 2:** Stateful multilingual AI agent (`en`, `hi`, `hinglish`, `ta`), LLM adapter + deterministic fallback, validators, safety rules.
-- [ ] **Day 3:** Agent ↔ TMS write-back wiring, timeline sync, WhatsApp-style customer chat UI.
-- [ ] **Day 4:** Ops dashboard, filters, metrics, human takeover, webhook + polling + single reminders.
-- [ ] **Day 5:** Eval endpoints + 300-conversation harness, deployment, README & interview prep.

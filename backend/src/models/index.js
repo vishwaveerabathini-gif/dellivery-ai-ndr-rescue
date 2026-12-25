@@ -6,4 +6,5 @@ module.exports = {
   TMSOperation: require('./TMSOperation'),
   BrandConfig: require('./BrandConfig'),
   EvaluationConversation: require('./EvaluationConversation'),
+  AuditLog: require('./AuditLog'),
 };

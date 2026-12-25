@@ -3,6 +3,7 @@ const { Server } = require('socket.io');
 const env = require('./config/env');
 const { connectDB } = require('./config/db');
 const { createApp } = require('./app');
+const { startBackgroundJobs } = require('./services/jobs/backgroundJobs');
 const logger = require('./utils/logger');
 
 async function start() {
@@ -28,6 +29,8 @@ async function start() {
       socket.join('ops');
     });
   });
+
+  startBackgroundJobs({ io });
 
   server.listen(env.port, () => {
     logger.info('Dellivery AI server listening', { port: env.port, env: env.nodeEnv });

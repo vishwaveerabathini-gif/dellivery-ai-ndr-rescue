@@ -22,7 +22,7 @@ const ShipmentSchema = new mongoose.Schema(
     courierRemark: { type: String, default: '' },
     attemptNo: { type: Number, default: 1 },
     attemptedAt: { type: Date, index: true },
-    paymentMode: { type: String, enum: ['COD', 'PREPAID'], default: 'COD' },
+    paymentMode: { type: String, enum: ['COD', 'PREPAID', 'PREPAID_PENDING'], default: 'COD' },
     codAmount: { type: Number, default: 0 },
     status: {
       type: String,
