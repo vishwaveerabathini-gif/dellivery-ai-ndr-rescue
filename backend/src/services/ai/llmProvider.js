@@ -15,7 +15,9 @@ const ESTIMATED_COST_INR_PER_1K_TOKENS = {
   openai: 0.04, // approx gpt-4o-mini blended INR/1k tokens
 };
 
-async function fetchWithTimeout(url, options, timeoutMs = 15000) {
+const DEFAULT_TIMEOUT_MS = 45000;
+
+async function fetchWithTimeout(url, options, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -106,7 +108,7 @@ async function generateStructuredDecision({
   userPrompt,
   fallbackLanguage = 'en',
   maxRetries = 1,
-  timeoutMs = 15000,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
   config = env,
 }) {
   if (!isLlmConfigured(config)) {
@@ -168,7 +170,9 @@ async function generateStructuredDecision({
         break;
       }
       if (attempt <= maxRetries) {
-        await new Promise((r) => setTimeout(r, 400 * attempt));
+        const expDelay = 600 * Math.pow(2, attempt - 1);
+        const jitter = Math.floor(Math.random() * Math.min(250, expDelay * 0.25));
+        await new Promise((r) => setTimeout(r, expDelay + jitter));
       }
     }
   }
@@ -182,6 +186,7 @@ async function generateStructuredDecision({
 }
 
 module.exports = {
+  DEFAULT_TIMEOUT_MS,
   isLlmConfigured,
   generateStructuredDecision,
 };

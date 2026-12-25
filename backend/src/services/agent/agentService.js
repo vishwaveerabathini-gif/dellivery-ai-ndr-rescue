@@ -315,38 +315,104 @@ async function processCustomerMessage({
     }
   }
 
-  // --- STEP 3: Merge deterministic & LLM structured extractions ---
-  const detFields = extractFields(cleanText, { now, maxDaysAhead: cfg.maxRescheduleDaysAhead || 3 });
-  const effectiveIntent =
-    detIntent.intent === 'CONFIRM_YES' || detIntent.intent === 'CONFIRM_NO'
+  // --- STEP 3: Merge deterministic & LLM structured extractions safely ---
+  // NEVER interpret CONFIRM_YES or CONFIRM_NO as new slot/address input!
+  const isConfirmationTurn =
+    detIntent.intent === 'CONFIRM_YES' || detIntent.intent === 'CONFIRM_NO';
+
+  const effectiveIntent = isConfirmationTurn
+    ? detIntent.intent
+    : detIntent.confidence >= 0.85
       ? detIntent.intent
-      : detIntent.confidence >= 0.85
-        ? detIntent.intent
-        : llmData?.intent || detIntent.intent;
+      : llmData?.intent || detIntent.intent;
 
-  const mergedDate =
-    detFields.deliveryDate ||
-    llmData?.extractedData?.deliveryDate ||
-    (llmData?.extractedData?.dayOffset !== null && llmData?.extractedData?.dayOffset !== undefined
-      ? resolveDayOffsetToIso(llmData.extractedData.dayOffset, { now, maxDaysAhead: cfg.maxRescheduleDaysAhead || 3 })
-      : null) ||
-    collected.date ||
-    null;
+  // Guard repeated confirmations on an already-resolved conversation (zero duplicate TMS writes!)
+  if (conversation.status === 'RESOLVED' && !pendingAction && detIntent.intent === 'CONFIRM_YES') {
+    const doneAction =
+      conversation.outcome === 'ADDRESS_UPDATED'
+        ? 'address_update'
+        : conversation.outcome === 'PREPAID_SELECTED'
+          ? 'prepaid'
+          : conversation.outcome === 'RTO_CONFIRMED'
+            ? 'rto'
+            : 'reattempt';
+    await pushReply(tpl.actionConfirmedReply(doneAction, collected, lang), {
+      intent: 'ALREADY_RESOLVED',
+      provider: 'state_guard',
+      messageType: 'confirmation',
+    });
+    await conversation.save();
+    return { conversation, customerMessage: customerMsg, replies: outboundMessages, actionExecuted: null, tmsResult: null, safetyEvent: 'ALREADY_RESOLVED' };
+  }
 
-  const mergedSlot = detFields.slot || llmData?.extractedData?.slot || collected.slot || null;
-  const mergedLine1 = detFields.line1 || llmData?.extractedData?.line1 || collected.line1 || null;
-  const mergedLandmark = detFields.landmark || llmData?.extractedData?.landmark || collected.landmark || null;
-  const mergedPincode = detFields.pincode || llmData?.extractedData?.pincode || collected.pincode || null;
+  let detFields = { dayOffset: null, deliveryDate: null, slot: null, line1: null, landmark: null, pincode: null };
+  if (!isConfirmationTurn) {
+    detFields = extractFields(cleanText, { now, maxDaysAhead: cfg.maxRescheduleDaysAhead || 3 });
 
-  conversation.collectedData = {
-    ...collected,
-    date: mergedDate,
-    slot: mergedSlot,
-    line1: mergedLine1,
-    landmark: mergedLandmark,
-    pincode: mergedPincode,
-    city: collected.city || shipment.address?.city || '',
-  };
+    const isAddressTurn =
+      effectiveIntent === 'ADDRESS_UPDATE' ||
+      effectiveIntent === 'PROVIDE_PINCODE' ||
+      (shipment.reasonCode === 'ADDRESS_ISSUE' &&
+        (detFields.line1 || detFields.landmark || detFields.pincode));
+
+    const isRescheduleTurn =
+      effectiveIntent === 'REQUEST_RESCHEDULE' ||
+      Boolean(detFields.deliveryDate) ||
+      Boolean(detFields.slot);
+
+    const mergedDate = isRescheduleTurn
+      ? detFields.deliveryDate ||
+        llmData?.extractedData?.deliveryDate ||
+        (llmData?.extractedData?.dayOffset !== null && llmData?.extractedData?.dayOffset !== undefined
+          ? resolveDayOffsetToIso(llmData.extractedData.dayOffset, {
+              now,
+              maxDaysAhead: cfg.maxRescheduleDaysAhead || 3,
+            })
+          : null) ||
+        collected.date ||
+        null
+      : collected.date || null;
+
+    const mergedSlot = isRescheduleTurn
+      ? detFields.slot || llmData?.extractedData?.slot || collected.slot || null
+      : collected.slot || null;
+
+    // Only accept new line1/landmark on actual ADDRESS_UPDATE turns; never let random text overwrite valid address!
+    const mergedLine1 =
+      effectiveIntent === 'ADDRESS_UPDATE' || (isAddressTurn && detFields.line1)
+        ? detFields.line1 ||
+          (effectiveIntent === 'ADDRESS_UPDATE' ? llmData?.extractedData?.line1 : null) ||
+          collected.line1 ||
+          null
+        : collected.line1 || null;
+
+    const mergedLandmark = isAddressTurn
+      ? detFields.landmark ||
+        (effectiveIntent === 'ADDRESS_UPDATE' ? llmData?.extractedData?.landmark : null) ||
+        collected.landmark ||
+        null
+      : collected.landmark || null;
+
+    const mergedPincode = isAddressTurn
+      ? detFields.pincode || llmData?.extractedData?.pincode || collected.pincode || null
+      : collected.pincode || null;
+
+    conversation.collectedData = {
+      ...collected,
+      date: mergedDate,
+      slot: mergedSlot,
+      line1: mergedLine1,
+      landmark: mergedLandmark,
+      pincode: mergedPincode,
+      city: collected.city || shipment.address?.city || '',
+    };
+  } else {
+    // Explicitly preserve all previously collected fields intact on confirmation/rejection turns
+    conversation.collectedData = {
+      ...collected,
+      city: collected.city || shipment.address?.city || '',
+    };
+  }
 
   // --- STEP 4: Handle Customer Confirmation -> Verified TMS Write-Back ---
   if (pendingAction && effectiveIntent === 'CONFIRM_YES') {

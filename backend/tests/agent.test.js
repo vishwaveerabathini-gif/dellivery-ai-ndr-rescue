@@ -215,4 +215,155 @@ describe('Multilingual AI Agent, Safety & Validators', () => {
     expect(classifyIntent('Give me 20% discount').intent).toBe('DISCOUNT_OR_REFUND');
     expect(classifyIntent('Send me a UPI link, I will pay now').intent).toBe('SWITCH_PREPAID');
   });
+
+  // --- Phase 2 Address Overwrite Regression Tests ---
+  test('English confirmation preserves original address line1 and never writes confirmation text', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'The address is wrong. It is Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'Yes, correct', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(writes[0].payload.line1).toBe('Flat 302, Shanti Apartments, Sector 21');
+    expect(writes[0].payload.landmark).toBe('SBI ATM');
+    expect(writes[0].payload.pincode).toBe('560038');
+    expect(conv.collectedData.line1).not.toMatch(/yes|correct/i);
+  });
+
+  test('Hinglish confirmation preserves original address line1 in TMS write payload', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'Address galat hai. Flat 302, Shanti Apartments, Sector 21, SBI ATM ke paas, pincode 41102',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'Sorry, 411021 hai', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'Haan sahi hai', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(writes[0].payload.line1).toBe('Flat 302, Shanti Apartments, Sector 21');
+    expect(writes[0].payload.pincode).toBe('411021');
+    expect(writes[0].payload.line1).not.toMatch(/haan|sahi/i);
+  });
+
+  test('Tamil confirmation preserves original address and never overwrites line1', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'முகவரி தவறு. பிளாட் 302, சாந்தி அபார்ட்மெண்ட்ஸ், SBI ATM அருகில், பின்கோடு 600001',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    const beforeConfirmLine1 = conv.collectedData.line1;
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'ஆம், சரி', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(writes[0].payload.line1).toBe(beforeConfirmLine1);
+    expect(writes[0].payload.line1).not.toContain('ஆம்');
+    expect(writes[0].payload.pincode).toBe('600001');
+  });
+
+  test('Confirmation rejection clears pendingAction while preserving valid collected address', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'No', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(0);
+    expect(conv.collectedData.pendingAction).toBeNull();
+    expect(conv.collectedData.line1).toBe('Flat 302, Shanti Apartments, Sector 21');
+    expect(conv.collectedData.pincode).toBe('560038');
+  });
+
+  test('Genuine address update replaces old address cleanly, invalid pincode rejects without writing', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'House 10, Old Colony, near Park, pincode 560038',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'Change address to Flat 99, New Tower, near Metro, pincode 999999',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(0);
+    expect(conv.collectedData.invalidPincodes).toContain('999999');
+    expect(conv.collectedData.line1).toBe('Flat 99, New Tower');
+    await processCustomerMessage({
+      shipment, conversation: conv, text: '560034', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'Yes, correct', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(writes[0].payload.line1).toBe('Flat 99, New Tower');
+    expect(writes[0].payload.pincode).toBe('560034');
+  });
+
+  test('Repeated confirmation messages after resolution never trigger duplicate TMS writes', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'Flat 302, Shanti Apartments, Sector 21, near SBI ATM, pincode 560038',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'Yes, correct', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    const dup = await processCustomerMessage({
+      shipment, conversation: conv, text: 'Yes, correct', tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(dup.safetyEvent).toBe('ALREADY_RESOLVED');
+    expect(conv.collectedData.line1).toBe('Flat 302, Shanti Apartments, Sector 21');
+  });
+
+  test('Reattempt confirmation never populates collectedData.line1 with confirmation text', async () => {
+    // Fixed Wednesday IST so "day after tomorrow" is Friday (not Sunday 2026-12-27!)
+    const wed = new Date('2026-12-23T06:00:00.000Z');
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'FUTURE_DELIVERY_REQUESTED',
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'I was travelling. Deliver day after tomorrow in the evening please',
+      tmsClient, llmFn: null, now: wed, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv, text: 'Yes, correct', tmsClient, llmFn: null, now: wed, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(conv.collectedData.line1 || null).toBeNull();
+  });
 });

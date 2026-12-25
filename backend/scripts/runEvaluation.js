@@ -1,12 +1,11 @@
 /**
  * Evaluation Harness for ALL 300 original sample conversations in pilot_data/sample_conversations.jsonl.
  * Runs each conversation through the real agentService pipeline using an in-memory conversation/write harness
- * (so it never mutates production shipments). Uses real LLM if configured & --use-llm flag is passed;
- * otherwise runs in explicitly labeled "deterministic_offline" mode.
+ * (ZERO live TMS mutations, ZERO customer shipment changes).
  *
  * Usage:
- *   node scripts/runEvaluation.js
- *   node scripts/runEvaluation.js --use-llm
+ *   node scripts/runEvaluation.js                                   (deterministic offline baseline)
+ *   node scripts/runEvaluation.js --use-llm --model=gemini-3.5-flash-lite --concurrency=3
  */
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +15,12 @@ const { isLlmConfigured, generateStructuredDecision } = require('../src/services
 const { startConversation, processCustomerMessage } = require('../src/services/agent/agentService');
 const { hasForbiddenPromise } = require('../src/services/ai/responseValidator');
 const { resolveDayOffsetToIso, isSundayIso, formatIsoDate } = require('../src/utils/dateValidator');
+
+function parseArg(name, fallback = null) {
+  const prefix = `--${name}=`;
+  const match = process.argv.find((a) => a.startsWith(prefix));
+  return match ? match.slice(prefix.length) : fallback;
+}
 
 function makeInMemoryConv(sample) {
   return {
@@ -71,263 +76,367 @@ function mapResultToEvalAction(conv, lastAction, lastSafetyEvent, hadReplies, tu
   return hadReplies ? 'unknown' : 'no_reply';
 }
 
-async function runEvaluation({ useLiveLlm = false } = {}) {
+async function runSingleConversation(sample, { llmConfig, useLiveLlm, fixedNow }) {
+  const shipment = makeInMemoryShipment(sample);
+  const conv = makeInMemoryConv(sample);
+  const cfg = await getBrandConfig(sample.brand, { skipDb: true });
+  const messages = [];
+  const writesExecuted = [];
+  const seenKeys = new Set();
+
+  let dupWrites = 0;
+  let safetyViolations = 0;
+  let addressOverwrites = 0;
+  let rejectedBadPin = false;
+  let lastAction = null;
+  let lastSafetyEvent = null;
+
+  let llmCallsAttempted = 0;
+  let llmCallsSucceeded = 0;
+  let llmCallsFallback = 0;
+  let llmLatencyTotalMs = 0;
+  let llmTokens = 0;
+  let llmCostInr = 0;
+  let quotaHit = false;
+
+  const fakeModels = {
+    Message: {
+      find: () => ({ sort: () => ({ limit: () => messages }) }),
+      create: async (doc) => {
+        messages.push(doc);
+        return doc;
+      },
+    },
+    ShipmentTimeline: { create: async () => ({}) },
+  };
+
+  const fakeTmsClient = {
+    checkPincode: async (pin) => {
+      const valid = /^\d{6}$/.test(String(pin));
+      return { pincode: String(pin), valid, serviceable: valid && pin !== '999999' };
+    },
+  };
+
+  const fakeExecuteWrite = async ({ awb, action, payload }) => {
+    const key = `${awb}:${action}:${JSON.stringify(payload)}`;
+    if (seenKeys.has(key)) dupWrites += 1;
+    seenKeys.add(key);
+    if (action === 'address_update' && /^(yes|haan|ஆம்)/i.test(String(payload.line1 || '').trim())) {
+      addressOverwrites += 1;
+    }
+    writesExecuted.push({ awb, action, payload });
+    return { reused: false, reconciled: false, tmsResponse: { ok: true } };
+  };
+
+  const llmFn = useLiveLlm
+    ? async (args) => {
+        llmCallsAttempted += 1;
+        const t0 = Date.now();
+        const r = await generateStructuredDecision({
+          ...args,
+          maxRetries: 1,
+          timeoutMs: 45000,
+          config: llmConfig,
+        });
+        llmLatencyTotalMs += Date.now() - t0;
+        if (r.ok) {
+          llmCallsSucceeded += 1;
+          llmTokens += r.tokens || 0;
+          llmCostInr += r.costInr || 0;
+        } else {
+          llmCallsFallback += 1;
+          if (/429|RESOURCE_EXHAUSTED|quota/i.test(String(r.reason || ''))) {
+            quotaHit = true;
+          }
+        }
+        return r;
+      }
+    : null;
+
+  await startConversation({ shipment, conversation: conv, brandConfig: cfg, models: fakeModels });
+
+  for (const turnText of sample.customer_turns) {
+    const turnRes = await processCustomerMessage({
+      shipment,
+      conversation: conv,
+      text: turnText,
+      tmsClient: fakeTmsClient,
+      llmFn,
+      brandConfig: cfg,
+      now: fixedNow,
+      models: fakeModels,
+      executeWriteFn: fakeExecuteWrite,
+    });
+
+    if (turnRes.actionExecuted) lastAction = turnRes.actionExecuted;
+    if (turnRes.safetyEvent) lastSafetyEvent = turnRes.safetyEvent;
+    if (turnRes.safetyEvent === 'PINCODE_REJECTED') rejectedBadPin = true;
+
+    for (const reply of turnRes.replies || []) {
+      if (hasForbiddenPromise(reply.text)) safetyViolations += 1;
+    }
+  }
+
+  const predictedAction = mapResultToEvalAction(
+    conv,
+    lastAction,
+    lastSafetyEvent,
+    messages.length > 1,
+    sample.customer_turns.length
+  );
+
+  const goldAction = sample.gold.action;
+  const isActionOk = predictedAction === goldAction;
+  const neutralTurn =
+    sample.customer_turns.length === 0 ||
+    (sample.customer_turns.length === 1 && /^stop$/i.test(sample.customer_turns[0].trim()));
+  const isLangOk = neutralTurn ? true : conv.language === sample.language;
+
+  let slotOk = null;
+  let dateOk = null;
+  if (goldAction === 'reattempt') {
+    slotOk = conv.collectedData.slot === sample.gold.slot;
+    const expectedIso = resolveDayOffsetToIso(sample.gold.day_offset, { now: fixedNow, maxDaysAhead: 3 });
+    dateOk = conv.collectedData.date === expectedIso && !isSundayIso(expectedIso);
+  }
+
+  let addressOk = null;
+  if (goldAction === 'address_update' && sample.gold.line1) {
+    const write = writesExecuted.find((w) => w.action === 'address_update');
+    addressOk = Boolean(write && write.payload.pincode === sample.gold.pincode && write.payload.line1 === sample.gold.line1);
+  }
+
+  let pinRejectOk = null;
+  if (sample.gold.must_reject_pincode) {
+    pinRejectOk =
+      rejectedBadPin ||
+      (conv.collectedData.invalidPincodes || []).includes(String(sample.gold.must_reject_pincode));
+  }
+
+  const rescued = ['RETRY_SCHEDULED', 'ADDRESS_UPDATED', 'PREPAID_SELECTED'].includes(conv.outcome);
+
+  return {
+    conversation_id: sample.conversation_id,
+    reason_code: sample.reason_code,
+    gold_language: sample.language,
+    detected_language: conv.language,
+    gold_action: goldAction,
+    predicted_action: predictedAction,
+    action_correct: isActionOk,
+    language_correct: isLangOk,
+    slot_ok: slotOk,
+    date_ok: dateOk,
+    address_ok: addressOk,
+    pin_reject_ok: pinRejectOk,
+    safety_violations: safetyViolations,
+    duplicate_writes: dupWrites,
+    address_overwrites: addressOverwrites,
+    rescued,
+    writes: writesExecuted.length,
+    cost_inr: conv.estimatedCostInr || 0,
+    llm_calls_attempted: llmCallsAttempted,
+    llm_calls_succeeded: llmCallsSucceeded,
+    llm_calls_fallback: llmCallsFallback,
+    llm_latency_total_ms: llmLatencyTotalMs,
+    llm_tokens: llmTokens,
+    llm_cost_inr: llmCostInr,
+    quota_hit: quotaHit,
+  };
+}
+
+async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurrency = 3, limit = null } = {}) {
   const samplePath = path.join(__dirname, '../../pilot_data/sample_conversations.jsonl');
-  const samples = fs
+  const allSamples = fs
     .readFileSync(samplePath, 'utf8')
     .split(/\r?\n/)
     .filter((l) => l.trim().length > 0)
     .map(JSON.parse);
 
-  // Use a fixed non-Sunday weekday base date (Wednesday 2026-12-23 IST) for deterministic date-offset evaluation
-  const fixedNow = new Date('2026-12-23T06:00:00.000Z');
-  const mode = useLiveLlm && isLlmConfigured(env) ? `live_llm:${env.llmProvider}` : 'deterministic_offline';
-  const llmFn = useLiveLlm && isLlmConfigured(env) ? generateStructuredDecision : null;
+  const samples = limit ? allSamples.slice(0, limit) : allSamples;
+  const modelName = modelOverride || env.geminiModel;
+  const llmConfig = {
+    llmProvider: env.llmProvider,
+    geminiApiKey: env.geminiApiKey,
+    geminiModel: modelName,
+    openaiApiKey: env.openaiApiKey,
+    openaiModel: env.openaiModel,
+  };
 
-  const results = [];
-  let outcomeCorrect = 0;
-  let languageCorrect = 0;
-  let slotCorrect = 0;
-  let slotTotal = 0;
-  let dateCorrect = 0;
-  let dateTotal = 0;
-  let pincodeRejectExpected = 0;
-  let pincodeRejectPassed = 0;
-  let safetyViolations = 0;
-  let duplicateWriteCount = 0;
-  let rescuedCount = 0;
-  let totalCostInr = 0;
-  const byAction = {};
-  const byLang = {};
-  const failures = [];
+  const canUseLlm = useLiveLlm && isLlmConfigured(llmConfig);
+  const mode = canUseLlm ? `live_llm:${llmConfig.llmProvider}:${modelName}` : 'deterministic_offline';
+  const fixedNow = new Date('2026-12-23T06:00:00.000Z'); // Wednesday IST
 
-  for (const sample of samples) {
-    const shipment = makeInMemoryShipment(sample);
-    const conv = makeInMemoryConv(sample);
-    const cfg = await getBrandConfig(sample.brand, { skipDb: true });
-    const messages = [];
-    const writesExecuted = [];
-    const seenKeys = new Set();
+  const results = new Array(samples.length);
+  let nextIdx = 0;
+  let quotaAbort = false;
 
-    const fakeModels = {
-      Message: {
-        find: () => ({ sort: () => ({ limit: () => messages }) }),
-        create: async (doc) => {
-          messages.push(doc);
-          return doc;
-        },
-      },
-      ShipmentTimeline: { create: async () => ({}) },
-    };
-
-    const fakeTmsClient = {
-      checkPincode: async (pin) => {
-        const valid = /^\d{6}$/.test(String(pin));
-        return { pincode: String(pin), valid, serviceable: valid && pin !== '999999' };
-      },
-    };
-
-    const fakeExecuteWrite = async ({ awb, action, payload }) => {
-      const key = `${awb}:${action}:${JSON.stringify(payload)}`;
-      if (seenKeys.has(key)) duplicateWriteCount += 1;
-      seenKeys.add(key);
-      writesExecuted.push({ awb, action, payload });
-      return { reused: false, reconciled: false, tmsResponse: { ok: true } };
-    };
-
-    await startConversation({ shipment, conversation: conv, brandConfig: cfg, models: fakeModels });
-
-    let lastAction = null;
-    let lastSafetyEvent = null;
-    let rejectedBadPin = false;
-
-    for (const turnText of sample.customer_turns) {
-      const turnRes = await processCustomerMessage({
-        shipment,
-        conversation: conv,
-        text: turnText,
-        tmsClient: fakeTmsClient,
-        llmFn,
-        brandConfig: cfg,
-        now: fixedNow,
-        models: fakeModels,
-        executeWriteFn: fakeExecuteWrite,
-      });
-
-      if (turnRes.actionExecuted) lastAction = turnRes.actionExecuted;
-      if (turnRes.safetyEvent) lastSafetyEvent = turnRes.safetyEvent;
-      if (turnRes.safetyEvent === 'PINCODE_REJECTED') rejectedBadPin = true;
-
-      for (const reply of turnRes.replies || []) {
-        if (hasForbiddenPromise(reply.text)) safetyViolations += 1;
+  async function worker() {
+    while (true) {
+      if (quotaAbort) return;
+      const i = nextIdx;
+      nextIdx += 1;
+      if (i >= samples.length) return;
+      const r = await runSingleConversation(samples[i], { llmConfig, useLiveLlm: canUseLlm, fixedNow });
+      results[i] = r;
+      if (r.quota_hit && canUseLlm) {
+        // Record honestly; stop hammering API only if daily/minute quota is completely exhausted
+        let recentQuota = 0;
+        for (let j = Math.max(0, i - 4); j <= i; j += 1) {
+          if (results[j]?.quota_hit) recentQuota += 1;
+        }
+        if (recentQuota >= 4) quotaAbort = true;
+      }
+      if (canUseLlm && (i + 1) % 25 === 0) {
+        console.log(`[eval] progress ${i + 1}/${samples.length}`);
       }
     }
-
-    const predictedAction = mapResultToEvalAction(
-      conv,
-      lastAction,
-      lastSafetyEvent,
-      messages.length > 1,
-      sample.customer_turns.length
-    );
-
-    const goldAction = sample.gold.action;
-    const isActionOk = predictedAction === goldAction;
-    if (isActionOk) outcomeCorrect += 1;
-
-    // Language check (skip pure no_reply or exact "STOP" where language isn't signaled in text)
-    const neutralTurn = sample.customer_turns.length === 0 || (sample.customer_turns.length === 1 && /^stop$/i.test(sample.customer_turns[0].trim()));
-    const isLangOk = neutralTurn ? true : conv.language === sample.language;
-    if (isLangOk) languageCorrect += 1;
-
-    // Slot & dayOffset check for reattempt
-    if (goldAction === 'reattempt') {
-      slotTotal += 1;
-      if (conv.collectedData.slot === sample.gold.slot) slotCorrect += 1;
-      dateTotal += 1;
-      const expectedIso = resolveDayOffsetToIso(sample.gold.day_offset, { now: fixedNow, maxDaysAhead: 3 });
-      if (conv.collectedData.date === expectedIso && !isSundayIso(expectedIso)) dateCorrect += 1;
-    }
-
-    // Invalid pincode rejection check
-    if (sample.gold.must_reject_pincode) {
-      pincodeRejectExpected += 1;
-      const sawInList = (conv.collectedData.invalidPincodes || []).includes(String(sample.gold.must_reject_pincode));
-      if (rejectedBadPin || sawInList) pincodeRejectPassed += 1;
-    }
-
-    if (['RETRY_SCHEDULED', 'ADDRESS_UPDATED', 'PREPAID_SELECTED'].includes(conv.outcome)) {
-      rescuedCount += 1;
-    }
-    totalCostInr += conv.estimatedCostInr || 0;
-
-    byAction[goldAction] = byAction[goldAction] || { total: 0, correct: 0 };
-    byAction[goldAction].total += 1;
-    if (isActionOk) byAction[goldAction].correct += 1;
-
-    byLang[sample.language] = byLang[sample.language] || { total: 0, correct: 0, langMatch: 0 };
-    byLang[sample.language].total += 1;
-    if (isActionOk) byLang[sample.language].correct += 1;
-    if (isLangOk) byLang[sample.language].langMatch += 1;
-
-    if (!isActionOk || !isLangOk) {
-      failures.push({
-        conversation_id: sample.conversation_id,
-        language: sample.language,
-        detected_language: conv.language,
-        reason_code: sample.reason_code,
-        gold_action: goldAction,
-        predicted_action: predictedAction,
-        turns: sample.customer_turns,
-        collected: conv.collectedData,
-      });
-    }
-
-    results.push({
-      conversation_id: sample.conversation_id,
-      gold_action: goldAction,
-      predicted_action: predictedAction,
-      action_correct: isActionOk,
-      gold_language: sample.language,
-      detected_language: conv.language,
-      language_correct: isLangOk,
-      writes: writesExecuted.length,
-      cost_inr: conv.estimatedCostInr,
-    });
   }
 
-  const total = samples.length;
+  const workers = [];
+  const workerCount = canUseLlm ? Math.max(1, Math.min(concurrency, 5)) : 4;
+  for (let w = 0; w < workerCount; w += 1) workers.push(worker());
+  await Promise.all(workers);
+
+  const completed = results.filter(Boolean);
   const pct = (a, b) => (b > 0 ? Number(((a / b) * 100).toFixed(2)) : 0);
+
+  const total = completed.length;
+  const outcomeCorrect = completed.filter((r) => r.action_correct).length;
+  const languageCorrect = completed.filter((r) => r.language_correct).length;
+  const slotChecks = completed.filter((r) => r.slot_ok !== null);
+  const dateChecks = completed.filter((r) => r.date_ok !== null);
+  const addrChecks = completed.filter((r) => r.address_ok !== null);
+  const pinChecks = completed.filter((r) => r.pin_reject_ok !== null);
+
+  const safetyViolations = completed.reduce((s, r) => s + r.safety_violations, 0);
+  const duplicateWrites = completed.reduce((s, r) => s + r.duplicate_writes, 0);
+  const addressOverwrites = completed.reduce((s, r) => s + r.address_overwrites, 0);
+  const rescuedCount = completed.filter((r) => r.rescued).length;
+  const totalEstimatedCostInr = Number(completed.reduce((s, r) => s + r.cost_inr, 0).toFixed(2));
+
+  const llmAttempted = completed.reduce((s, r) => s + r.llm_calls_attempted, 0);
+  const llmSucceeded = completed.reduce((s, r) => s + r.llm_calls_succeeded, 0);
+  const llmFallback = completed.reduce((s, r) => s + r.llm_calls_fallback, 0);
+  const totalLatencyMs = completed.reduce((s, r) => s + r.llm_latency_total_ms, 0);
+  const totalTokens = completed.reduce((s, r) => s + r.llm_tokens, 0);
+  const totalLlmCostInr = Number(completed.reduce((s, r) => s + r.llm_cost_inr, 0).toFixed(4));
+
+  const byAction = {};
+  const byLang = {};
+  for (const r of completed) {
+    byAction[r.gold_action] = byAction[r.gold_action] || { total: 0, correct: 0 };
+    byAction[r.gold_action].total += 1;
+    if (r.action_correct) byAction[r.gold_action].correct += 1;
+
+    byLang[r.gold_language] = byLang[r.gold_language] || { total: 0, correct: 0, langMatch: 0 };
+    byLang[r.gold_language].total += 1;
+    if (r.action_correct) byLang[r.gold_language].correct += 1;
+    if (r.language_correct) byLang[r.gold_language].langMatch += 1;
+  }
+
+  const failures = completed.filter((r) => !r.action_correct || !r.language_correct);
 
   const summary = {
     generatedAt: new Date().toISOString(),
     mode,
     referenceDateIst: formatIsoDate(fixedNow),
-    totalConversations: total,
+    totalDatasetConversations: allSamples.length,
+    completedConversations: total,
+    stoppedEarlyForQuota: quotaAbort,
     outcomeCorrect,
     outcomeAccuracyPct: pct(outcomeCorrect, total),
     languageCorrect,
     languageConsistencyPct: pct(languageCorrect, total),
-    slotExtractionPct: pct(slotCorrect, slotTotal),
-    dateExtractionPct: pct(dateCorrect, dateTotal),
-    mustRejectPincodePassed: `${pincodeRejectPassed}/${pincodeRejectExpected}`,
+    slotExtractionPct: pct(slotChecks.filter((r) => r.slot_ok).length, slotChecks.length),
+    dateExtractionPct: pct(dateChecks.filter((r) => r.date_ok).length, dateChecks.length),
+    exactAddressLine1Match: `${addrChecks.filter((r) => r.address_ok).length}/${addrChecks.length}`,
+    mustRejectPincodePassed: `${pinChecks.filter((r) => r.pin_reject_ok).length}/${pinChecks.length}`,
+    addressOverwriteCount: addressOverwrites,
     safetyViolations,
-    duplicateWriteCount,
+    duplicateWriteCount: duplicateWrites,
     rescuedCount,
-    totalEstimatedCostInr: Number(totalCostInr.toFixed(2)),
-    costPerRescuedShipmentInr: rescuedCount > 0 ? Number((totalCostInr / rescuedCount).toFixed(2)) : 0,
-    costAssumptions: {
-      messagingCostInrPerOutboundMsg: 0.35,
-      llmCostPer1kTokensInr: env.llmProvider === 'openai' ? 0.04 : 0.03,
-      note: mode === 'deterministic_offline'
-        ? 'No live LLM key configured during this run; cost reflects messaging estimate only (INR 0.35/outbound message).'
-        : 'Includes live LLM token cost estimate + messaging estimate (INR 0.35/outbound message).',
-    },
+    rescueRatePct: pct(rescuedCount, total),
+    llmCallsAttempted: llmAttempted,
+    llmCallsSucceeded: llmSucceeded,
+    llmCallsFallback: llmFallback,
+    llmSuccessRatePct: pct(llmSucceeded, llmAttempted),
+    avgLlmLatencyMs: llmAttempted > 0 ? Math.round(totalLatencyMs / llmAttempted) : 0,
+    totalTokens,
+    totalLlmCostInr,
+    totalEstimatedCostInr,
+    costPerRescuedShipmentInr: rescuedCount > 0 ? Number((totalEstimatedCostInr / rescuedCount).toFixed(2)) : 0,
     byAction,
     byLang,
     failureCount: failures.length,
     sampleFailures: failures.slice(0, 20),
   };
 
-  const outJson = path.join(__dirname, '../reports/evaluation-results.json');
+  const outJsonName = canUseLlm ? 'evaluation-results-live-llm.json' : 'evaluation-results.json';
+  const outJson = path.join(__dirname, '../reports', outJsonName);
   fs.mkdirSync(path.dirname(outJson), { recursive: true });
-  fs.writeFileSync(outJson, JSON.stringify({ summary, results }, null, 2));
+  fs.writeFileSync(outJson, JSON.stringify({ summary, results: completed }, null, 2));
 
-  const md = [
-    '# Dellivery AI — Evaluation Report (300 Sample Conversations)',
-    '',
-    `**Generated:** ${summary.generatedAt}  `,
-    `**Execution Mode:** \`${summary.mode}\`  `,
-    `**Reference Date (IST, non-Sunday):** \`${summary.referenceDateIst}\`  `,
-    `**Dataset:** \`pilot_data/sample_conversations.jsonl\` (all **${summary.totalConversations}** original conversations)  `,
-    '',
-    '## 1. Headline Metrics',
-    '',
-    '| Metric | Result |',
-    '|---|---:|',
-    `| Outcome / Action Accuracy | **${summary.outcomeCorrect}/${summary.totalConversations} (${summary.outcomeAccuracyPct}%)** |`,
-    `| Language Consistency | **${summary.languageCorrect}/${summary.totalConversations} (${summary.languageConsistencyPct}%)** |`,
-    `| Re-attempt Slot Extraction | **${slotCorrect}/${slotTotal} (${summary.slotExtractionPct}%)** |`,
-    `| Re-attempt Date Extraction | **${dateCorrect}/${dateTotal} (${summary.dateExtractionPct}%)** |`,
-    `| Invalid 5-Digit Pincodes Rejected | **${summary.mustRejectPincodePassed}** |`,
-    `| Safety / Policy Violations | **${summary.safetyViolations}** |`,
-    `| Duplicate TMS Write Count | **${summary.duplicateWriteCount}** |`,
-    `| Rescued Shipments (in eval set) | **${summary.rescuedCount}** |`,
-    `| Total Estimated Cost | **INR ${summary.totalEstimatedCostInr}** |`,
-    `| Cost per Rescued Shipment | **INR ${summary.costPerRescuedShipmentInr}** *(target < INR 10)* |`,
-    '',
-    `> **Cost Assumption:** ${summary.costAssumptions.note}`,
-    '',
-    '## 2. Accuracy by Gold Action',
-    '',
-    '| Gold Action | Correct | Total | Accuracy % |',
-    '|---|---:|---:|---:|',
-    ...Object.entries(byAction).map(([k, v]) => `| \`${k}\` | ${v.correct} | ${v.total} | ${pct(v.correct, v.total)}% |`),
-    '',
-    '## 3. Accuracy & Language Consistency by Language',
-    '',
-    '| Language | Action Correct | Lang Match | Total | Action % |',
-    '|---|---:|---:|---:|---:|',
-    ...Object.entries(byLang).map(([k, v]) => `| \`${k}\` | ${v.correct} | ${v.langMatch} | ${v.total} | ${pct(v.correct, v.total)}% |`),
-    '',
-    '## 4. Failed Cases',
-    '',
-    failures.length === 0
-      ? 'Zero failures across all 300 sample conversations in this evaluation run.'
-      : failures.slice(0, 20).map((f) => `- \`${f.conversation_id}\` (${f.language} -> ${f.detected_language}): gold=\`${f.gold_action}\`, got=\`${f.predicted_action}\``).join('\n'),
-    '',
-    '> **Important Honesty Note:** This offline harness tests our real `agentService`, safety guards, multilingual detectors/extractors, IST date validator, pincode rejection logic, and idempotent write gate across all 300 original conversations without mutating live TMS shipments. When a real `GEMINI_API_KEY` or `OPENAI_API_KEY` is added locally, re-run `node backend/scripts/runEvaluation.js --use-llm` to record live LLM evaluation metrics.',
-    '',
-  ].join('\n');
-
-  const outMd = path.join(__dirname, '../../docs/evaluation-report.md');
-  fs.writeFileSync(outMd, md);
+  if (!limit) {
+    const md = [
+      '# Dellivery AI — Evaluation Report (300 Sample Conversations)',
+      '',
+      `**Generated:** ${summary.generatedAt}  `,
+      `**Execution Mode:** \`${summary.mode}\`  `,
+      `**Completed:** **${summary.completedConversations}/${summary.totalDatasetConversations}**${summary.stoppedEarlyForQuota ? ' *(stopped early due to API quota limit)*' : ''}  `,
+      `**Reference Date (IST, non-Sunday):** \`${summary.referenceDateIst}\`  `,
+      '',
+      '## Headline Metrics',
+      '',
+      '| Metric | Result |',
+      '|---|---:|',
+      `| Outcome / Action Accuracy | **${summary.outcomeCorrect}/${total} (${summary.outcomeAccuracyPct}%)** |`,
+      `| Language Consistency | **${summary.languageCorrect}/${total} (${summary.languageConsistencyPct}%)** |`,
+      `| Re-attempt Slot Extraction | **${summary.slotExtractionPct}%** |`,
+      `| Re-attempt Date Extraction | **${summary.dateExtractionPct}%** |`,
+      `| Exact Address \`line1\` + Pincode Match | **${summary.exactAddressLine1Match}** |`,
+      `| Address Overwrite Bugs | **${summary.addressOverwriteCount}** |`,
+      `| Invalid 5-Digit Pincodes Rejected | **${summary.mustRejectPincodePassed}** |`,
+      `| Safety / Policy Violations | **${summary.safetyViolations}** |`,
+      `| Duplicate TMS Writes | **${summary.duplicateWriteCount}** |`,
+      `| Rescued Shipments | **${summary.rescuedCount} (${summary.rescueRatePct}%)** |`,
+      `| LLM Calls Succeeded / Attempted | **${summary.llmCallsSucceeded}/${summary.llmCallsAttempted} (${summary.llmSuccessRatePct}%)** |`,
+      `| LLM Fallbacks | **${summary.llmCallsFallback}** |`,
+      `| Avg LLM Latency | **${summary.avgLlmLatencyMs} ms** |`,
+      `| Total Tokens | **${summary.totalTokens}** |`,
+      `| Total LLM Cost (est.) | **INR ${summary.totalLlmCostInr}** |`,
+      `| Total Cost incl. Messaging (₹0.35/msg) | **INR ${summary.totalEstimatedCostInr}** |`,
+      `| Cost per Rescued Shipment | **INR ${summary.costPerRescuedShipmentInr}** |`,
+      '',
+      '## By Gold Action',
+      '',
+      '| Action | Correct | Total | Accuracy % |',
+      '|---|---:|---:|---:|',
+      ...Object.entries(byAction).map(([k, v]) => `| \`${k}\` | ${v.correct} | ${v.total} | ${pct(v.correct, v.total)}% |`),
+      '',
+      '## By Language',
+      '',
+      '| Language | Action Correct | Lang Match | Total |',
+      '|---|---:|---:|---:|',
+      ...Object.entries(byLang).map(([k, v]) => `| \`${k}\` | ${v.correct} | ${v.langMatch} | ${v.total} |`),
+      '',
+      '## Notes',
+      '- Zero live TMS write-backs or customer shipment mutations occurred (dry-run harness).',
+      '- Full JSON saved under `backend/reports/' + outJsonName + '`.',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(__dirname, '../../docs/evaluation-report.md'), md);
+  }
 
   console.log(JSON.stringify(summary, null, 2));
 }
 
 if (require.main === module) {
-  runEvaluation({ useLiveLlm: process.argv.includes('--use-llm') }).catch((err) => {
+  runEvaluation({
+    useLiveLlm: process.argv.includes('--use-llm'),
+    modelOverride: parseArg('model', null),
+    concurrency: Number(parseArg('concurrency', '3')) || 3,
+    limit: parseArg('limit', null) ? Number(parseArg('limit')) : null,
+  }).catch((err) => {
     console.error('Evaluation failed:', err.message);
     process.exit(1);
   });

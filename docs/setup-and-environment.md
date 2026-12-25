@@ -11,7 +11,7 @@ Copy [backend/.env.example](file:///d:/aciojob/backend/.env.example) to `backend
 | `TMS_API_KEY` | Configured locally | Authenticates against your isolated TMS sandbox tenant | `POST /v1/sandbox/tenants {"name":"..."}` |
 | `LLM_PROVIDER` | `gemini` | `gemini` or `openai` | Choose one |
 | `GEMINI_API_KEY` | **Action needed** (if using Gemini) | Powers live structured JSON AI responses | Google AI Studio (`aistudio.google.com/apikey`) |
-| `GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model ID | Default recommended |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model ID | Default recommended |
 | `OPENAI_API_KEY` | Optional (if using OpenAI) | Alternative LLM provider | OpenAI Platform (`platform.openai.com/api-keys`) |
 | `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model ID | Default recommended |
 | `OPERATOR_API_KEY` | **Action needed** | Protects takeover, resume, operator reply, and brand edit routes | Choose any strong random string |

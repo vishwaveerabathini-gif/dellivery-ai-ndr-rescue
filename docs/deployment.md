@@ -22,8 +22,12 @@
   - `MONGODB_URI=<atlas-uri>`
   - `TMS_BASE_URL=https://d2fx6o52qv8n2b.cloudfront.net`
   - `TMS_API_KEY=<sandbox-tenant-key>`
-  - `LLM_API_KEY=<optional-gemini-or-openai-key>`
-  - `LLM_MODEL=<model-name>`
+  - `LLM_PROVIDER=gemini`
+  - `GEMINI_API_KEY=<gemini-key>`
+  - `GEMINI_MODEL=gemini-3.8-flash`
+  - `OPENAI_API_KEY=<optional-openai-key>`
+  - `OPENAI_MODEL=gpt-4o-mini`
+  - `OPERATOR_API_KEY=<strong-random-secret>`
   - `FRONTEND_URL=https://<your-vercel-app>.vercel.app`
   - `ENABLE_EVAL_ENDPOINTS=true` (when running grading/eval)
   - `ENABLE_BACKGROUND_POLLER=true`

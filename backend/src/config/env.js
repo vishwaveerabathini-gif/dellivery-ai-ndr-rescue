@@ -15,7 +15,7 @@ const env = {
   tmsTimeoutMs: Number(process.env.TMS_TIMEOUT_MS) || 12000,
   llmProvider,
   geminiApiKey: process.env.GEMINI_API_KEY || '',
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || 'gpt-4o-mini',
   operatorApiKey: process.env.OPERATOR_API_KEY || '',
