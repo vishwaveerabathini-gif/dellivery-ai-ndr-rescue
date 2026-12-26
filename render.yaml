@@ -79,8 +79,7 @@ services:
     name: dellivery-ai-backend
     runtime: node
     plan: free
-    buildCommand: npm ci --prefix backend && npm ci --prefix frontend && npm run build --prefix frontend
-    startCommand: npm start --prefix backend
+    buildCommand: npm ci --prefix backend && npm ci --include=dev --prefix frontend && npm run build --prefix frontend
     healthCheckPath: /api/health
 
     envVars:
