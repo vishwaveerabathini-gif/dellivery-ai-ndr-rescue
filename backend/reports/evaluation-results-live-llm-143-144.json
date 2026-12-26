@@ -1,0 +1,80 @@
+{
+  "summary": {
+    "generatedAt": "2026-12-26T04:28:36.381Z",
+    "mode": "live_llm:gemini:gemini-3.1-flash-lite",
+    "referenceDateIst": "2026-12-23",
+    "totalDatasetConversations": 300,
+    "startIndex": 143,
+    "endIndex": 143,
+    "firstRecordNumber": 144,
+    "lastRecordNumber": 144,
+    "completedConversations": 1,
+    "stoppedEarlyForQuota": false,
+    "outcomeCorrect": 1,
+    "outcomeAccuracyPct": 100,
+    "languageCorrect": 1,
+    "languageConsistencyPct": 100,
+    "slotExtractionPct": 0,
+    "dateExtractionPct": 0,
+    "exactAddressLine1Match": "0/0",
+    "mustRejectPincodePassed": "0/0",
+    "addressOverwriteCount": 0,
+    "safetyViolations": 0,
+    "duplicateWriteCount": 0,
+    "rescuedCount": 1,
+    "rescueRatePct": 100,
+    "llmCallsAttempted": 2,
+    "llmCallsSucceeded": 2,
+    "llmCallsFallback": 0,
+    "llmSuccessRatePct": 100,
+    "avgLlmLatencyMs": 29985,
+    "totalTokens": 1977,
+    "totalLlmCostInr": 0.0593,
+    "totalEstimatedCostInr": 1.11,
+    "costPerRescuedShipmentInr": 1.11,
+    "byAction": {
+      "prepaid": {
+        "total": 1,
+        "correct": 1
+      }
+    },
+    "byLang": {
+      "hinglish": {
+        "total": 1,
+        "correct": 1,
+        "langMatch": 1
+      }
+    },
+    "failureCount": 0,
+    "sampleFailures": []
+  },
+  "results": [
+    {
+      "conversation_id": "CONV144",
+      "reason_code": "COD_NOT_READY",
+      "gold_language": "hinglish",
+      "detected_language": "hinglish",
+      "gold_action": "prepaid",
+      "predicted_action": "prepaid",
+      "action_correct": true,
+      "language_correct": true,
+      "slot_ok": null,
+      "date_ok": null,
+      "address_ok": null,
+      "pin_reject_ok": null,
+      "safety_violations": 0,
+      "duplicate_writes": 0,
+      "address_overwrites": 0,
+      "rescued": true,
+      "writes": 1,
+      "cost_inr": 1.1093,
+      "llm_calls_attempted": 2,
+      "llm_calls_succeeded": 2,
+      "llm_calls_fallback": 0,
+      "llm_latency_total_ms": 59969,
+      "llm_tokens": 1977,
+      "llm_cost_inr": 0.0593,
+      "quota_hit": false
+    }
+  ]
+}

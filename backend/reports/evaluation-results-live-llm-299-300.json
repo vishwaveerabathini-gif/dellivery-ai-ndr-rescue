@@ -1,0 +1,80 @@
+{
+  "summary": {
+    "generatedAt": "2026-12-26T06:25:15.926Z",
+    "mode": "live_llm:gemini:gemini-3.1-flash-lite",
+    "referenceDateIst": "2026-12-23",
+    "totalDatasetConversations": 300,
+    "startIndex": 299,
+    "endIndex": 299,
+    "firstRecordNumber": 300,
+    "lastRecordNumber": 300,
+    "completedConversations": 1,
+    "stoppedEarlyForQuota": false,
+    "outcomeCorrect": 1,
+    "outcomeAccuracyPct": 100,
+    "languageCorrect": 1,
+    "languageConsistencyPct": 100,
+    "slotExtractionPct": 0,
+    "dateExtractionPct": 0,
+    "exactAddressLine1Match": "1/1",
+    "mustRejectPincodePassed": "0/0",
+    "addressOverwriteCount": 0,
+    "safetyViolations": 0,
+    "duplicateWriteCount": 0,
+    "rescuedCount": 1,
+    "rescueRatePct": 100,
+    "llmCallsAttempted": 2,
+    "llmCallsSucceeded": 2,
+    "llmCallsFallback": 0,
+    "llmSuccessRatePct": 100,
+    "avgLlmLatencyMs": 29031,
+    "totalTokens": 2120,
+    "totalLlmCostInr": 0.0636,
+    "totalEstimatedCostInr": 1.11,
+    "costPerRescuedShipmentInr": 1.11,
+    "byAction": {
+      "address_update": {
+        "total": 1,
+        "correct": 1
+      }
+    },
+    "byLang": {
+      "en": {
+        "total": 1,
+        "correct": 1,
+        "langMatch": 1
+      }
+    },
+    "failureCount": 0,
+    "sampleFailures": []
+  },
+  "results": [
+    {
+      "conversation_id": "CONV300",
+      "reason_code": "ADDRESS_ISSUE",
+      "gold_language": "en",
+      "detected_language": "en",
+      "gold_action": "address_update",
+      "predicted_action": "address_update",
+      "action_correct": true,
+      "language_correct": true,
+      "slot_ok": null,
+      "date_ok": null,
+      "address_ok": true,
+      "pin_reject_ok": null,
+      "safety_violations": 0,
+      "duplicate_writes": 0,
+      "address_overwrites": 0,
+      "rescued": true,
+      "writes": 1,
+      "cost_inr": 1.1136,
+      "llm_calls_attempted": 2,
+      "llm_calls_succeeded": 2,
+      "llm_calls_fallback": 0,
+      "llm_latency_total_ms": 58062,
+      "llm_tokens": 2120,
+      "llm_cost_inr": 0.0636,
+      "quota_hit": false
+    }
+  ]
+}

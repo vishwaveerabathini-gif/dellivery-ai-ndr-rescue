@@ -59,15 +59,20 @@ function extractPincode(text) {
 }
 
 const CONFIRM_OR_META_LINE_RE =
-  /^\s*(?:yes|yep|yeah|ok|okay|sure|confirm|confirmed|correct|right|yes[,.\s]+correct|no|nope|wrong|incorrect|cancel|change|haan|han|ha|ji|ji\s+haan|haan\s+ji|sahi\s+hai|haan\s+sahi\s+hai|theek\s+hai|thik\s+hai|kar\s+do|kardo|nahi|nhi|galat\s+hai|sorry|thanks|thank\s+you|हाँ|हां|जी\s*हाँ|सही\s*है|हाँ[,.\s]+सही\s*है|ठीक\s*है|नहीं|गलत|ஆம்|ஆமாம்|சரி|ஆம்[,.\s]+சரி|உறுதி|இல்லை|தவறு|நன்றி)[.!।,\s]*$/i;
+  /^\s*(?:yes|yep|yeah|ok|okay|sure|confirm|confirmed|correct|right|yes[,.\s]+correct|no|nope|wrong|incorrect|cancel|change|haan|han|ha|ji|ji\s+haan|haan\s+ji|sahi\s+hai|haan\s+sahi\s+hai|theek\s+hai|thik\s+hai|kar\s+do|kardo|nahi|nhi|galat\s+hai|sorry|maaf\s+kijiye|maaf\s+karna|thanks|thank\s+you|हाँ|हां|जी\s*हाँ|सही\s*है|हाँ[,.\s]+सही\s*है|ठीक\s*है|नहीं|गलत|मा[फ़फ]\s*(?:कीजिए|करें|करना)|क्षमा\s*कीजिए|धन्यवाद|ஆம்|ஆமாம்|சரி|ஆம்[,.\s]+சரி|உறுதி|இல்லை|தவறு|மன்னிக்கவும்|நன்றி)[.!।,\s]*$/i;
+
+// Matches short apology/filler pincode-correction phrases once digits are stripped
+// (e.g. "Sorry, hai", "Sorry, it is", "माफ़ कीजिए, है", "माफ कीजिए, पिनकोड है", "மன்னிக்கவும்,")
+const APOLOGY_OR_PINCODE_ONLY_RE =
+  /^\s*(?:sorry|excuse\s+me|oops|my\s+bad|maaf\s+kijiye|maaf\s+karna|मा[फ़फ]\s*(?:कीजिए|करें|करना)|क्षमा\s*कीजिए|மன்னிக்கவும்)?[\s,.:।\-]*(?:it\s+is|it'?s|the\s+(?:pin\s*code|pincode|pin)\s+is|correct\s+(?:pin\s*code|pincode|pin)\s+is|pin\s*code|pincode|pin|sahi\s+pin(?:code)?|hai|he|है|पिन\s*कोड|सही\s*पिन\s*कोड|பின்\s*கோடு|உள்ளது|ஆகும்|என்று)?[\s,.:।\-]*(?:hai|he|है|ஆகும்|உள்ளது)?[.!।,\s]*$/i;
 
 function looksLikeAddressLine(part) {
   if (!part || part.length < 6) return false;
   if (CONFIRM_OR_META_LINE_RE.test(part)) return false;
-  // Require at least one real street/house clue: digit, comma, or address keyword in any language
+  if (APOLOGY_OR_PINCODE_ONLY_RE.test(part)) return false;
+  // Require a REAL street/house/building clue (NOT a bare comma, which appears in "Sorry, hai" or "माफ़ कीजिए, है"!)
   const hasAddressCue =
     /\d/.test(part) ||
-    /,/.test(part) ||
     /\b(flat|house|h\.?no|plot|block|sector|apartment|apt|apartments|residency|enclave|colony|nagar|marg|road|rd|street|st|lane|gali|makaan|floor|tower|phase|extension|extn|society|vihar|chowk|bazar|bazaar|building|bldg|villa|palace|cross|main)\b/i.test(
       part
     ) ||

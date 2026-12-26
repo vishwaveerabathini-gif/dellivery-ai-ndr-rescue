@@ -5,7 +5,7 @@ const { detectLanguage } = require('../ai/languageDetector');
 const { classifyIntent } = require('../ai/intentClassifier');
 const { extractFields } = require('../ai/outcomeExtractor');
 const { buildAgentPrompt } = require('../ai/promptBuilder');
-const { generateStructuredDecision } = require('../ai/llmProvider');
+const llmProvider = require('../ai/llmProvider');
 const { safeNoPromiseReply } = require('../ai/responseValidator');
 const {
   validateDeliveryDate,
@@ -113,7 +113,7 @@ async function processCustomerMessage({
   conversation,
   text,
   tmsClient,
-  llmFn = generateStructuredDecision,
+  llmFn = llmProvider.generateStructuredDecision,
   brandConfig = null,
   now = new Date(),
   models = { Message, ShipmentTimeline, Shipment, Conversation },
@@ -377,21 +377,26 @@ async function processCustomerMessage({
       ? detFields.slot || llmData?.extractedData?.slot || collected.slot || null
       : collected.slot || null;
 
-    // Only accept new line1/landmark on actual ADDRESS_UPDATE turns; never let random text overwrite valid address!
+    // Only accept new line1/landmark on actual ADDRESS_UPDATE turns; never overwrite on pure pincode correction!
     const mergedLine1 =
-      effectiveIntent === 'ADDRESS_UPDATE' || (isAddressTurn && detFields.line1)
-        ? detFields.line1 ||
-          (effectiveIntent === 'ADDRESS_UPDATE' ? llmData?.extractedData?.line1 : null) ||
-          collected.line1 ||
-          null
-        : collected.line1 || null;
+      effectiveIntent === 'PROVIDE_PINCODE'
+        ? collected.line1 || null
+        : effectiveIntent === 'ADDRESS_UPDATE' || (isAddressTurn && detFields.line1)
+          ? detFields.line1 ||
+            (effectiveIntent === 'ADDRESS_UPDATE' ? llmData?.extractedData?.line1 : null) ||
+            collected.line1 ||
+            null
+          : collected.line1 || null;
 
-    const mergedLandmark = isAddressTurn
-      ? detFields.landmark ||
-        (effectiveIntent === 'ADDRESS_UPDATE' ? llmData?.extractedData?.landmark : null) ||
-        collected.landmark ||
-        null
-      : collected.landmark || null;
+    const mergedLandmark =
+      effectiveIntent === 'PROVIDE_PINCODE'
+        ? collected.landmark || null
+        : isAddressTurn
+          ? detFields.landmark ||
+            (effectiveIntent === 'ADDRESS_UPDATE' ? llmData?.extractedData?.landmark : null) ||
+            collected.landmark ||
+            null
+          : collected.landmark || null;
 
     const mergedPincode = isAddressTurn
       ? detFields.pincode || llmData?.extractedData?.pincode || collected.pincode || null

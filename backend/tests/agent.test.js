@@ -1,5 +1,6 @@
 const { detectLanguage } = require('../src/services/ai/languageDetector');
 const { classifyIntent } = require('../src/services/ai/intentClassifier');
+const { extractAddressParts } = require('../src/services/ai/outcomeExtractor');
 const { validateLlmResponse, hasForbiddenPromise } = require('../src/services/ai/responseValidator');
 const { validateDeliveryDate, isSundayIso } = require('../src/utils/dateValidator');
 const { buildAgentPrompt } = require('../src/services/ai/promptBuilder');
@@ -365,5 +366,104 @@ describe('Multilingual AI Agent, Safety & Validators', () => {
     });
     expect(writes.length).toBe(1);
     expect(conv.collectedData.line1 || null).toBeNull();
+  });
+
+  test('extractAddressParts never returns line1 for apology/pincode-correction/confirmation phrases', () => {
+    expect(extractAddressParts('माफ़ कीजिए, 800012 है').line1).toBeNull();
+    expect(extractAddressParts('माफ़ कीजिए, 226010 है').line1).toBeNull();
+    expect(extractAddressParts('माफ कीजिए, है').line1).toBeNull();
+    expect(extractAddressParts('हाँ, सही है').line1).toBeNull();
+    expect(extractAddressParts('Sorry, 411021 hai').line1).toBeNull();
+    expect(extractAddressParts('Sorry, it is 560038').line1).toBeNull();
+    expect(extractAddressParts('Yes, correct').line1).toBeNull();
+    expect(extractAddressParts('Haan sahi hai').line1).toBeNull();
+    expect(extractAddressParts('மன்னிக்கவும், 600001').line1).toBeNull();
+  });
+
+  test('Hindi pincode-correction + confirmation preserves Plot 9 line1 and landmark', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+      address: { line1: 'Old St', city: 'Patna', pincode: '800001' },
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    const r1 = await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'पता गलत है। Plot 9, Lane 4, Shivaji Colony, Government school के पास, पिनकोड 80001',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(r1.safetyEvent).toBe('PINCODE_REJECTED');
+    expect(writes.length).toBe(0);
+
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'माफ़ कीजिए, 800012 है',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(conv.collectedData.line1).toBe('Plot 9, Lane 4, Shivaji Colony');
+    expect(conv.collectedData.landmark).toBe('Government school');
+    expect(conv.collectedData.pincode).toBe('800012');
+
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'हाँ, सही है',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(writes[0].payload.line1).toBe('Plot 9, Lane 4, Shivaji Colony');
+    expect(writes[0].payload.landmark).toBe('Government school');
+    expect(writes[0].payload.pincode).toBe('800012');
+  });
+
+  test('Hindi pincode-correction + confirmation preserves House 14 line1 and landmark', async () => {
+    const { shipment, conv, writes, models, tmsClient, executeWriteFn } = makeFakeEnv({
+      reasonCode: 'ADDRESS_ISSUE',
+      address: { line1: 'Old St', city: 'Lucknow', pincode: '226001' },
+    });
+    await startConversation({ shipment, conversation: conv, models });
+    const r1 = await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'पता गलत है। House 14, 2nd Cross, Kamaraj Nagar, Hanuman temple के पास, पिनकोड 22601',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(r1.safetyEvent).toBe('PINCODE_REJECTED');
+    expect(writes.length).toBe(0);
+
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'माफ़ कीजिए, 226010 है',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment, conversation: conv,
+      text: 'हाँ, सही है',
+      tmsClient, llmFn: null, models, executeWriteFn,
+    });
+    expect(writes.length).toBe(1);
+    expect(writes[0].payload.line1).toBe('House 14, 2nd Cross, Kamaraj Nagar');
+    expect(writes[0].payload.landmark).toBe('Hanuman temple');
+    expect(writes[0].payload.pincode).toBe('226010');
+  });
+
+  test('English and Hinglish apology pincode-corrections preserve previously collected address', async () => {
+    const enEnv = makeFakeEnv({ reasonCode: 'ADDRESS_ISSUE' });
+    await startConversation({ shipment: enEnv.shipment, conversation: enEnv.conv, models: enEnv.models });
+    await processCustomerMessage({
+      shipment: enEnv.shipment, conversation: enEnv.conv,
+      text: 'The address is wrong. It is Flat 12, Lotus Residency, near Metro Gate, pincode 56003',
+      tmsClient: enEnv.tmsClient, llmFn: null, models: enEnv.models, executeWriteFn: enEnv.executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment: enEnv.shipment, conversation: enEnv.conv,
+      text: 'Sorry, it is 560038',
+      tmsClient: enEnv.tmsClient, llmFn: null, models: enEnv.models, executeWriteFn: enEnv.executeWriteFn,
+    });
+    await processCustomerMessage({
+      shipment: enEnv.shipment, conversation: enEnv.conv,
+      text: 'Yes, correct',
+      tmsClient: enEnv.tmsClient, llmFn: null, models: enEnv.models, executeWriteFn: enEnv.executeWriteFn,
+    });
+    expect(enEnv.writes[0].payload.line1).toBe('Flat 12, Lotus Residency');
+    expect(enEnv.writes[0].payload.landmark).toBe('Metro Gate');
+    expect(enEnv.writes[0].payload.pincode).toBe('560038');
   });
 });

@@ -244,7 +244,63 @@ async function runSingleConversation(sample, { llmConfig, useLiveLlm, fixedNow }
   };
 }
 
-async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurrency = 3, limit = null } = {}) {
+function parseIntStrict(raw, name) {
+  const s = String(raw).trim();
+  if (!/^-?\d+$/.test(s)) {
+    throw new Error(`Invalid --${name} value "${raw}": must be an integer`);
+  }
+  return Number(s);
+}
+
+/**
+ * Validates and slices dataset samples for safe resume support.
+ * Returns 0-based indexes (startIndex, endIndex) and 1-based record numbers.
+ */
+function selectSampleSlice(allSamples, { start = 0, limit = null } = {}) {
+  const totalAvailable = allSamples.length;
+
+  if (!Number.isInteger(start) || start < 0) {
+    throw new Error(`Invalid start index (${start}): must be an integer >= 0`);
+  }
+  if (totalAvailable === 0) {
+    if (start > 0) {
+      throw new Error(`Invalid start index (${start}): dataset is empty`);
+    }
+    return {
+      samples: [],
+      startIndex: 0,
+      endIndex: null,
+      firstRecordNumber: null,
+      lastRecordNumber: null,
+      isSlice: false,
+    };
+  }
+  if (start >= totalAvailable) {
+    throw new Error(`Invalid start index (${start}): must be < dataset length (${totalAvailable})`);
+  }
+
+  let samples;
+  if (limit !== null && limit !== undefined) {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new Error(`Invalid limit (${limit}): must be an integer >= 1`);
+    }
+    samples = allSamples.slice(start, start + limit);
+  } else {
+    samples = allSamples.slice(start);
+  }
+
+  const endIndex = samples.length > 0 ? start + samples.length - 1 : null;
+  return {
+    samples,
+    startIndex: start,
+    endIndex,
+    firstRecordNumber: samples.length > 0 ? start + 1 : null,
+    lastRecordNumber: endIndex !== null ? endIndex + 1 : null,
+    isSlice: start > 0 || (limit !== null && limit !== undefined),
+  };
+}
+
+async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurrency = 1, start = 0, limit = null } = {}) {
   const samplePath = path.join(__dirname, '../../pilot_data/sample_conversations.jsonl');
   const allSamples = fs
     .readFileSync(samplePath, 'utf8')
@@ -252,7 +308,8 @@ async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurr
     .filter((l) => l.trim().length > 0)
     .map(JSON.parse);
 
-  const samples = limit ? allSamples.slice(0, limit) : allSamples;
+  const sliceInfo = selectSampleSlice(allSamples, { start, limit });
+  const samples = sliceInfo.samples;
   const modelName = modelOverride || env.geminiModel;
   const llmConfig = {
     llmProvider: env.llmProvider,
@@ -293,7 +350,7 @@ async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurr
   }
 
   const workers = [];
-  const workerCount = canUseLlm ? Math.max(1, Math.min(concurrency, 5)) : 4;
+  const workerCount = canUseLlm ? Math.max(1, Math.min(concurrency, 2)) : 4;
   for (let w = 0; w < workerCount; w += 1) workers.push(worker());
   await Promise.all(workers);
 
@@ -336,11 +393,16 @@ async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurr
 
   const failures = completed.filter((r) => !r.action_correct || !r.language_correct);
 
+  const actualEndIndex = total > 0 ? sliceInfo.startIndex + total - 1 : null;
   const summary = {
     generatedAt: new Date().toISOString(),
     mode,
     referenceDateIst: formatIsoDate(fixedNow),
     totalDatasetConversations: allSamples.length,
+    startIndex: sliceInfo.startIndex,
+    endIndex: actualEndIndex,
+    firstRecordNumber: total > 0 ? sliceInfo.startIndex + 1 : null,
+    lastRecordNumber: actualEndIndex !== null ? actualEndIndex + 1 : null,
     completedConversations: total,
     stoppedEarlyForQuota: quotaAbort,
     outcomeCorrect,
@@ -371,12 +433,18 @@ async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurr
     sampleFailures: failures.slice(0, 20),
   };
 
-  const outJsonName = canUseLlm ? 'evaluation-results-live-llm.json' : 'evaluation-results.json';
+  // Protect existing full evaluation reports when running a partial resume slice
+  const sliceSuffix = sliceInfo.isSlice
+    ? `-${sliceInfo.startIndex}-${sliceInfo.startIndex + samples.length}`
+    : '';
+  const outJsonName = canUseLlm
+    ? `evaluation-results-live-llm${sliceSuffix}.json`
+    : `evaluation-results${sliceSuffix}.json`;
   const outJson = path.join(__dirname, '../reports', outJsonName);
   fs.mkdirSync(path.dirname(outJson), { recursive: true });
   fs.writeFileSync(outJson, JSON.stringify({ summary, results: completed }, null, 2));
 
-  if (!limit) {
+  if (!sliceInfo.isSlice) {
     const md = [
       '# Dellivery AI — Evaluation Report (300 Sample Conversations)',
       '',
@@ -431,15 +499,26 @@ async function runEvaluation({ useLiveLlm = false, modelOverride = null, concurr
 }
 
 if (require.main === module) {
-  runEvaluation({
-    useLiveLlm: process.argv.includes('--use-llm'),
-    modelOverride: parseArg('model', null),
-    concurrency: Number(parseArg('concurrency', '3')) || 3,
-    limit: parseArg('limit', null) ? Number(parseArg('limit')) : null,
-  }).catch((err) => {
+  try {
+    const rawStart = parseArg('start', '0');
+    const rawLimit = parseArg('limit', null);
+    const start = parseIntStrict(rawStart, 'start');
+    const limit = rawLimit !== null ? parseIntStrict(rawLimit, 'limit') : null;
+
+    runEvaluation({
+      useLiveLlm: process.argv.includes('--use-llm'),
+      modelOverride: parseArg('model', null),
+      concurrency: Number(parseArg('concurrency', '1')) || 1,
+      start,
+      limit,
+    }).catch((err) => {
+      console.error('Evaluation failed:', err.message);
+      process.exit(1);
+    });
+  } catch (err) {
     console.error('Evaluation failed:', err.message);
     process.exit(1);
-  });
+  }
 }
 
-module.exports = { runEvaluation };
+module.exports = { runEvaluation, selectSampleSlice, parseIntStrict };

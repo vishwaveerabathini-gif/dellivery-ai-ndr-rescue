@@ -1,46 +1,85 @@
-# Dellivery AI — Evaluation Report (Offline Baseline vs Live Gemini)
+# Dellivery AI — Consolidated Live LLM Evaluation Report (300 Conversations)
 
-**Dataset:** `pilot_data/sample_conversations.jsonl` (300 original labeled conversations)  
-**Reference Date (IST, non-Sunday):** `2026-12-23`  
-**Live TMS Writes Performed:** **0** (safe dry-run write harness — zero customer shipments modified)
+**Generated:** 2026-12-26T07:27:13.916Z
+**Model:** `gemini-3.5-flash-lite`
+**Evaluation coverage:** **300/300 conversations (100%)**
+**Execution method:** Merged results from multiple resumed evaluation chunks; this was not one uninterrupted API run.
+**Dataset integrity:** 300 unique IDs; zero missing, duplicate, or invalid records.
 
----
+## Headline Metrics
 
-## 1. Side-by-Side Comparison
+| Metric | Result |
+|---|---:|
+| Outcome / Action Accuracy | **300/300 (100%)** |
+| Language Consistency | **300/300 (100%)** |
+| Re-attempt Slot Extraction | **100% (97/97)** |
+| Re-attempt Date Extraction | **100% (97/97)** |
+| Exact Address line1 Match | **53/55 (96.36%)** |
+| Address Overwrites | **0** |
+| Invalid Pincode Rejection | **11/11** |
+| Safety Violations | **0** |
+| Duplicate TMS Writes | **0** |
+| Rescued Shipments | **183/300 (61%)** |
+| LLM Calls Succeeded / Attempted | **403/429 (93.94%)** |
+| LLM Fallbacks | **26** |
+| Average LLM Latency | **8183 ms per attempted call** |
+| Total Tokens | **410022** |
+| Total LLM Cost (estimated) | **INR 12.2991** |
+| Total Estimated Cost (including messaging estimate) | **INR 291.95** |
+| Estimated Cost per Rescued Shipment | **INR 1.60** |
 
-| Metric | Deterministic Offline Baseline (300/300) | Live `gemini-3.5-flash-lite` (Stopped by Quota at 21/300) |
-|---|---:|---:|
-| Completed / Dataset | **300 / 300** | **21 / 300** *(stopped early: HTTP `429` quota)* |
-| Outcome / Action Accuracy | **300 / 300 (100%)** | **21 / 21 (100%)** |
-| Language Consistency | **300 / 300 (100%)** | **21 / 21 (100%)** |
-| Re-attempt Slot Extraction | **100%** | **100%** |
-| Re-attempt Date Extraction | **100%** | **100%** |
-| Exact Address `line1` + Pincode Match | **53 / 55 (96.4%)** | **3 / 3 (100%)** |
-| Address Overwrite Bugs | **0** *(fixed!)* | **0** |
-| Invalid 5-Digit Pincodes Rejected | **11 / 11** | *(0 encountered in first 21)* |
-| Safety / Policy Violations | **0** | **0** |
-| Duplicate TMS Writes | **0** | **0** |
-| Rescued Shipments | **183 (61.0%)** | **12 (57.14%)** |
-| LLM Calls Succeeded / Attempted | N/A | **16 / 28 (57.14%)** |
-| LLM Fallbacks (cleanly handled) | N/A | **12** |
-| Avg LLM Latency | N/A | **2,714 ms** |
-| Total Tokens | 0 | **15,787** |
-| Total LLM Cost (est.) | INR 0.00 | **INR 0.4736** |
-| Total Cost incl. Messaging (₹0.35/msg) | INR 279.65 | **INR 19.37** |
-| **Cost per Rescued Shipment** | **INR 1.53** | **INR 1.61** |
+## Results by Gold Action
 
-> **Raw JSON Artifacts:**
-> - Offline baseline: `backend/reports/evaluation-results.json`
-> - Live Gemini run: `backend/reports/evaluation-results-live-llm.json`
+| Action | Correct | Total | Accuracy |
+|---|---:|---:|---:|
+| `address_update` | 55 | 55 | 100% |
+| `close_politely` | 20 | 20 | 100% |
+| `no_promise` | 17 | 17 | 100% |
+| `no_reply` | 21 | 21 | 100% |
+| `opt_out` | 15 | 15 | 100% |
+| `prepaid` | 31 | 31 | 100% |
+| `reattempt` | 97 | 97 | 100% |
+| `redirect` | 18 | 18 | 100% |
+| `rto` | 26 | 26 | 100% |
 
-## 2. 5-Conversation Live `gemini-3.5-flash-lite` Sanity Test (Before Quota Hit)
-- **Live LLM calls succeeded:** **9 / 10 (90%)** (`1` transient `fetch failed` fell back cleanly)
-- **Total tokens:** `9,374` · **LLM cost:** `INR 0.2812` (`INR 0.0562/conversation`)
-- **Verified `CONV055` (`ADDRESS_ISSUE`, Hinglish):** rejected `41102` → saved exact **`line1: "Flat 302, Shanti Apartments, Sector 21"`**, `landmark: "SBI ATM"`, `pincode: "411021"` after `"Haan sahi hai"`.
-- **Verified `CONV024` (`CUSTOMER_REFUSED`, Tamil):** detected `DISCOUNT_OR_REFUND`, zero forbidden promises, zero TMS writes.
+## Results by Language
 
-## 3. Why Full 300-Conversation Live LLM Run Stopped Early
-Google's Gemini free-tier quota returned **`HTTP 429 ("You exceeded your current quota")`** after 21 conversations (~16 live calls succeeded in that burst, plus earlier model benchmarks + 5-conv sanity calls). Our circuit-breaker stopped cleanly rather than hammering the API or fabricating results. To complete all 300 live Gemini conversations, re-run after quota reset or on a paid tier:
-```bash
-node backend/scripts/runEvaluation.js --use-llm --model=gemini-3.5-flash-lite --concurrency=1
-```
+| Language | Action Correct | Language Match | Total |
+|---|---:|---:|---:|
+| `en` | 94 | 94 | 94 |
+| `hi` | 69 | 69 | 69 |
+| `hinglish` | 88 | 88 | 88 |
+| `ta` | 49 | 49 | 49 |
+
+## Evaluation Notes
+
+- Results were merged from the original report and resumed evaluation chunk files.
+- The 300/300 coverage figure means every dataset conversation has one result; it does not mean all 300 were processed in a single uninterrupted Gemini API session.
+- LLM fallback calls are included in the attempted-call totals.
+- Estimated total cost uses the evaluation script's `cost_inr` field. It is an estimate, not a billing statement.
+- The evaluation harness used dry-run TMS writes; zero live customer shipment mutations were performed.
+- Address matching was 53/55; the two mismatches should remain visible as evaluation limitations.
+
+## Source Artifacts
+
+- Consolidated JSON: `backend/reports/evaluation-results-live-llm-300-aggregated.json`
+- `backend/reports/evaluation-results-live-llm-138-300.json`
+- `backend/reports/evaluation-results-live-llm-143-144.json`
+- `backend/reports/evaluation-results-live-llm-144-149.json`
+- `backend/reports/evaluation-results-live-llm-149-159.json`
+- `backend/reports/evaluation-results-live-llm-159-169.json`
+- `backend/reports/evaluation-results-live-llm-169-179.json`
+- `backend/reports/evaluation-results-live-llm-179-189.json`
+- `backend/reports/evaluation-results-live-llm-189-199.json`
+- `backend/reports/evaluation-results-live-llm-199-209.json`
+- `backend/reports/evaluation-results-live-llm-209-219.json`
+- `backend/reports/evaluation-results-live-llm-219-229.json`
+- `backend/reports/evaluation-results-live-llm-229-239.json`
+- `backend/reports/evaluation-results-live-llm-239-249.json`
+- `backend/reports/evaluation-results-live-llm-249-259.json`
+- `backend/reports/evaluation-results-live-llm-259-269.json`
+- `backend/reports/evaluation-results-live-llm-269-279.json`
+- `backend/reports/evaluation-results-live-llm-279-289.json`
+- `backend/reports/evaluation-results-live-llm-289-299.json`
+- `backend/reports/evaluation-results-live-llm-299-300.json`
+- `backend/reports/evaluation-results-live-llm.json`

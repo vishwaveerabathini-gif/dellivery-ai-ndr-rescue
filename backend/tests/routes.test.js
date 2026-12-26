@@ -4,6 +4,8 @@ const { createApp } = require('../src/app');
 const { Shipment, Conversation, Message, ShipmentTimeline } = require('../src/models');
 const ingestion = require('../src/services/ingestion/ndrIngestionService');
 const { TMSClient } = require('../src/services/tms/tmsClient');
+const llmProvider = require('../src/services/ai/llmProvider');
+const { getAllowedDeliveryDates } = require('../src/utils/dateValidator');
 
 describe('Route contracts, Operator Auth & Eval endpoints', () => {
   afterEach(() => {
@@ -84,6 +86,12 @@ describe('Route contracts, Operator Auth & Eval endpoints', () => {
     jest.spyOn(Message, 'find').mockReturnValue({ sort: () => ({ limit: () => savedMessages, then: (fn) => Promise.resolve(savedMessages).then(fn) }) });
     jest.spyOn(Message, 'create').mockImplementation(async (doc) => { savedMessages.push(doc); return doc; });
     jest.spyOn(ShipmentTimeline, 'create').mockResolvedValue({});
+    jest.spyOn(llmProvider, 'generateStructuredDecision').mockResolvedValue({
+      ok: false,
+      configured: false,
+      reason: 'UNIT_TEST_SKIP_LIVE_LLM',
+      provider: 'gemini',
+    });
 
     try {
       const app = createApp();
@@ -96,9 +104,10 @@ describe('Route contracts, Operator Auth & Eval endpoints', () => {
       expect(Array.isArray(startRes.body.messages)).toBe(true);
       expect(typeof startRes.body.messages[0].text).toBe('string');
 
+      const validDate = getAllowedDeliveryDates({ maxDaysAhead: 3 })[0].date;
       const msgRes = await request(app)
         .post('/api/eval/conversations/conv_eval_1/messages')
-        .send({ text: 'Main ghar pe nahi tha, kal subah aa jao' });
+        .send({ text: `Main ghar pe nahi tha, ${validDate} subah aa jao` });
 
       expect(msgRes.status).toBe(200);
       expect(Array.isArray(msgRes.body.messages)).toBe(true);
