@@ -5,7 +5,7 @@ let socketInstance = null;
 
 export function getSocket() {
   if (!socketInstance) {
-    socketInstance = io(API_BASE_URL, {
+    socketInstance = io(API_BASE_URL || window.location.origin, {
       autoConnect: true,
       transports: ['websocket', 'polling'],
     });
