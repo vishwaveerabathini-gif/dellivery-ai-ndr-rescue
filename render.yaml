@@ -1,33 +1,75 @@
+# services:
+#   - type: web
+#     name: dellivery-ai-backend
+#     env: node
+#     rootDir: backend
+#     buildCommand: npm install
+#     startCommand: npm start
+#     healthCheckPath: /api/health
+#     envVars:
+#       - key: NODE_ENV
+#         value: production
+#       - key: PORT
+#         value: 5000
+#       - key: MONGODB_URI
+#         sync: false
+#       - key: TMS_BASE_URL
+#         value: https://d2fx6o52qv8n2b.cloudfront.net
+#       - key: TMS_API_KEY
+#         sync: false
+#       - key: LLM_PROVIDER
+#         value: gemini
+#       - key: GEMINI_API_KEY
+#         sync: false
+#       - key: GEMINI_MODEL
+#         value: gemini-3.5-flash-lite
+#       - key: OPERATOR_API_KEY
+#         sync: false
+#       - key: FRONTEND_URL
+#         sync: false
+#       - key: ENABLE_EVAL_ENDPOINTS
+#         value: "true"
+#       - key: ENABLE_BACKGROUND_POLLER
+#         value: "true"
+
 services:
   - type: web
     name: dellivery-ai-backend
-    env: node
-    rootDir: backend
-    buildCommand: npm install
-    startCommand: npm start
+    runtime: node
+    buildCommand: npm ci --prefix backend && npm ci --prefix frontend && npm run build --prefix frontend
+    startCommand: npm start --prefix backend
     healthCheckPath: /api/health
+
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 5000
+
       - key: MONGODB_URI
         sync: false
+
       - key: TMS_BASE_URL
         value: https://d2fx6o52qv8n2b.cloudfront.net
+
       - key: TMS_API_KEY
         sync: false
+
       - key: LLM_PROVIDER
         value: gemini
+
       - key: GEMINI_API_KEY
         sync: false
+
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
+
       - key: OPERATOR_API_KEY
         sync: false
+
       - key: FRONTEND_URL
-        sync: false
+        value: "*"
+
       - key: ENABLE_EVAL_ENDPOINTS
-        value: "true"
+        value: "false"
+
       - key: ENABLE_BACKGROUND_POLLER
-        value: "true"
+        value: "false"
